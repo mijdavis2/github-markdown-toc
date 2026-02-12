@@ -222,8 +222,16 @@ gh_toc(){
 # $2 - number of spaces used to indent.
 #
 gh_toc_grab() {
+    # 1. Detect the best available grep (PCRE preferred)
+    if command -v pcregrep >/dev/null 2>&1; then
+        grepcmd="pcregrep -o"
+    elif command -v pcre2grep >/dev/null 2>&1; then
+        grepcmd="pcre2grep -o"
+    else
+        grepcmd="grep -Eo"
+    fi
 
-    href_regex="/href=\"[^\"]+?\"/"
+    href_regex="href=\"[^\"]+?\""
     common_awk_script='
                      modified_href = ""
                      split(href, chars, "")
@@ -243,54 +251,45 @@ gh_toc_grab() {
                     }
                     print sprintf("%*s", (level-1)*'"$2"', "") "* [" text "](" gh_url  modified_href ")"
                     '
-    if [ "`uname -s`" == "OS/390" ]; then
-        grepcmd="pcregrep -o"
+    
+    # OS Specific adjustments
+    if [ "$(uname -s)" == "OS/390" ]; then
         echoargs=""
         awkscript='{
                      level = substr($0, 3, 1)
-                     text = substr($0, match($0, /<\/span><\/a>[^<]*<\/h/)+11, RLENGTH-14)
-                     href = substr($0, match($0, '$href_regex')+6, RLENGTH-7)
+                     match($0, /<\/span><\/a>[^<]*<\/h/)
+                     text = substr($0, RSTART+11, RLENGTH-14)
+                     match($0, /'$href_regex'/)
+                     href = substr($0, RSTART+6, RLENGTH-7)
                      '"$common_awk_script"'
                 }'
     else
-        grepcmd="grep -Eo"
         echoargs="-e"
         awkscript='{
                      level = substr($0, 3, 1)
-                     text = substr($0, match($0, /">.*<\/h/)+2, RLENGTH-5)
-                     href = substr($0, match($0, '$href_regex')+6, RLENGTH-7)
+                     if (match($0, /'$href_regex'/)) {
+                         href = substr($0, RSTART+6, RLENGTH-7)
+                     }
+                     if (match($0, />[^<]+/)) {
+                         text = substr($0, RSTART+1, RLENGTH-1)
+                     }
                      '"$common_awk_script"'
                 }'
     fi
 
-    # if closed <h[1-6]> is on the new line, then move it on the prev line
-    # for example:
-    #   was: The command <code>foo1</code>
-    #        </h1>
-    #   became: The command <code>foo1</code></h1>
-    sed -e ':a' -e 'N' -e '$!ba' -e 's/\n<\/h/<\/h/g' |
-
-    # Sometimes a line can start with <span>. Fix that.
-    sed -e ':a' -e 'N' -e '$!ba' -e 's/\n<span/<span/g' |
-
-    # find strings that corresponds to template
-    $grepcmd '<h.*class="heading-element".*</a' |
-
-    # remove code tags
-    sed 's/<code>//g' | sed 's/<\/code>//g' |
-
-    # remove g-emoji
-    sed 's/<g-emoji[^>]*[^<]*<\/g-emoji> //g' |
-
-    # now all rows are like:
-    #   <h1 class="heading-element">title</h1><a href="..."><span>..</span></a>
-    # format result line
-    #   * $0 - whole string
-    #   * last element of each row: "</hN" where N in (1,2,3,...)
-    echo $echoargs "$(awk -v "gh_url=$1" "$awkscript")"
+    # Processing Pipeline
+    awk '{ 
+        if (NR > 1 && ($0 ~ /^<\/h/ || $0 ~ /^<span/)) { 
+            printf "%s", $0 
+        } else { 
+            if (NR > 1) print ""
+            printf "%s", $0 
+        } 
+    } END { print "" }' | \
+    $grepcmd '<h[1-6].*class="heading-element".*<\/h[1-6]>' | \
+    sed 's/<code>//g; s/<\/code>//g; s/<g-emoji[^>]*[^<]*<\/g-emoji> //g' | \
+    awk -v "gh_url=$1" "$awkscript"
 }
-
-        # perl -lpE 's/(\[[^\]]*\]\()(.*?)(\))/my ($pre, $in, $post)=($1, $2, $3) ; $in =~ s{\+}{ }g; $in =~ s{%}{\\x}g; $pre.$in.$post/ems')"
 
 #
 # Returns filename only from full path or url
